@@ -7,9 +7,12 @@ use objc2::rc::Retained;
 use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSRunningApplication,
+    NSApplicationTerminateReply, NSEventMask, NSEventType, NSRunningApplication,
 };
-use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{
+    MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSNotification, NSObject, NSObjectProtocol,
+    NSProcessInfo,
+};
 
 use super::event_handler::EventHandler;
 use super::event_loop::{notify_windows_of_exit, stop_app_immediately, ActiveEventLoop, PanicInfo};
@@ -44,6 +47,8 @@ pub(super) struct AppState {
     start_time: Cell<Option<Instant>>,
     wait_timeout: Cell<Option<Instant>>,
     pending_redraw: RefCell<Vec<WindowId>>,
+    /// Whether a pending redraw asked for the waiting motion first.
+    motion_before_redraw: Cell<bool>,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -110,6 +115,7 @@ impl ApplicationDelegate {
             start_time: Cell::new(None),
             wait_timeout: Cell::new(None),
             pending_redraw: RefCell::new(vec![]),
+            motion_before_redraw: Cell::new(false),
         });
         unsafe { msg_send_id![super(this), init] }
     }
@@ -357,6 +363,50 @@ impl ApplicationDelegate {
         self.ivars().run_loop.wakeup();
     }
 
+    pub fn queue_redraw_after_motion(&self, window_id: WindowId) {
+        self.ivars().motion_before_redraw.set(true);
+        self.queue_redraw(window_id);
+    }
+
+    /// Deliver the mouse motion at the front of the application's queue.
+    fn deliver_waiting_motion(&self, mtm: MainThreadMarker) {
+        // A window drag, a menu or a modal session runs the loop itself and takes its own events.
+        if !self.ivars().run_loop.in_default_mode() {
+            return;
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        let next = |dequeue| unsafe {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&NSDate::distantPast()),
+                NSDefaultRunLoopMode,
+                dequeue,
+            )
+        };
+        // Motion that arrives from here on is left for the next turn, so this always ends.
+        let started = unsafe { NSProcessInfo::processInfo().systemUptime() };
+        while !self.exiting() {
+            // A look runs the loop for one source at most. The first can bring an event into the
+            // queue, or serve another source, and still return nothing.
+            let front = next(false).or_else(|| next(false));
+            let waits = front.is_some_and(|event| unsafe {
+                let motion = matches!(
+                    event.r#type(),
+                    NSEventType::MouseMoved
+                        | NSEventType::LeftMouseDragged
+                        | NSEventType::RightMouseDragged
+                        | NSEventType::OtherMouseDragged
+                );
+                motion && event.timestamp() <= started
+            });
+            if !waits {
+                return;
+            }
+            let Some(event) = next(true) else { return };
+            unsafe { app.sendEvent(&event) };
+        }
+    }
+
     #[track_caller]
     fn maybe_queue_event(&self, event: Event<HandlePendingUserEvents>) {
         // Most programmer actions in AppKit (e.g. change window fullscreen, set focused, etc.)
@@ -432,6 +482,14 @@ impl ApplicationDelegate {
         // we're about to return to the `CFRunLoop` to poll for new events?
         if panic_info.is_panicking() || !self.ivars().event_handler.ready() || !self.is_running() {
             return;
+        }
+
+        if self.ivars().motion_before_redraw.take() && !self.exiting() {
+            self.deliver_waiting_motion(mtm);
+            // Looking at the queue runs the loop, which can have ended the application.
+            if !self.ivars().event_handler.ready() || !self.is_running() {
+                return;
+            }
         }
 
         self.handle_event(Event::UserEvent(HandlePendingUserEvents));

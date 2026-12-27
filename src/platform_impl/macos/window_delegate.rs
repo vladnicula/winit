@@ -1725,6 +1725,10 @@ fn restore_and_release_display(monitor: &MonitorHandle) {
 }
 
 impl WindowExtMacOS for WindowDelegate {
+    fn request_redraw_after_motion(&self) {
+        self.ivars().app_delegate.queue_redraw_after_motion(self.window().id());
+    }
+
     #[inline]
     fn simple_fullscreen(&self) -> bool {
         self.ivars().is_simple_fullscreen.get()

@@ -10,14 +10,15 @@ use std::rc::Weak;
 use std::time::Instant;
 
 use block2::Block;
-use core_foundation::base::{CFIndex, CFOptionFlags, CFRelease, CFTypeRef};
+use core_foundation::base::{CFEqual, CFIndex, CFOptionFlags, CFRelease, CFTypeRef};
 use core_foundation::date::CFAbsoluteTimeGetCurrent;
 use core_foundation::runloop::{
     kCFRunLoopAfterWaiting, kCFRunLoopBeforeWaiting, kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
-    kCFRunLoopExit, CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopAddTimer, CFRunLoopGetMain,
-    CFRunLoopObserverCallBack, CFRunLoopObserverContext, CFRunLoopObserverCreate,
-    CFRunLoopObserverRef, CFRunLoopRef, CFRunLoopTimerCreate, CFRunLoopTimerInvalidate,
-    CFRunLoopTimerRef, CFRunLoopTimerSetNextFireDate, CFRunLoopWakeUp,
+    kCFRunLoopExit, CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopAddTimer,
+    CFRunLoopCopyCurrentMode, CFRunLoopGetMain, CFRunLoopObserverCallBack,
+    CFRunLoopObserverContext, CFRunLoopObserverCreate, CFRunLoopObserverRef, CFRunLoopRef,
+    CFRunLoopTimerCreate, CFRunLoopTimerInvalidate, CFRunLoopTimerRef,
+    CFRunLoopTimerSetNextFireDate, CFRunLoopWakeUp,
 };
 use objc2_foundation::MainThreadMarker;
 use tracing::error;
@@ -110,6 +111,20 @@ impl RunLoop {
 
     pub fn wakeup(&self) {
         unsafe { CFRunLoopWakeUp(self.0) }
+    }
+
+    /// Whether the loop runs in its default mode now, and not in one of the modes a window drag, a
+    /// menu or a modal session runs it in.
+    pub fn in_default_mode(&self) -> bool {
+        unsafe {
+            let mode = CFRunLoopCopyCurrentMode(self.0);
+            if mode.is_null() {
+                return false;
+            }
+            let default = CFEqual(mode as CFTypeRef, kCFRunLoopDefaultMode as CFTypeRef) != 0;
+            CFRelease(mode as CFTypeRef);
+            default
+        }
     }
 
     unsafe fn add_observer(

@@ -93,6 +93,18 @@ use crate::window::{Window, WindowAttributes};
 
 /// Additional methods on [`Window`] that are specific to MacOS.
 pub trait WindowExtMacOS {
+    /// As [`Window::request_redraw`], but mouse motion that already waits in the application's
+    /// queue is delivered before this redraw.
+    ///
+    /// A request wakes the event loop, and the loop may take that wake-up before input that
+    /// arrived while the application was busy, such as while it waited for a drawable. The redraw
+    /// is then drawn without that motion, and the next one with twice as much.
+    ///
+    /// Only motion at the front of the queue is delivered early, so events keep their order: a
+    /// click, a key or a change of focus, and the motion behind it, are delivered as usual. While
+    /// a window is dragged or a modal session runs, this is an ordinary request.
+    fn request_redraw_after_motion(&self);
+
     /// Returns whether or not the window is in simple fullscreen mode.
     fn simple_fullscreen(&self) -> bool;
 
@@ -173,6 +185,11 @@ pub trait WindowExtMacOS {
 }
 
 impl WindowExtMacOS for Window {
+    #[inline]
+    fn request_redraw_after_motion(&self) {
+        self.window.maybe_queue_on_main(|w| w.request_redraw_after_motion())
+    }
+
     #[inline]
     fn simple_fullscreen(&self) -> bool {
         self.window.maybe_wait_on_main(|w| w.simple_fullscreen())
